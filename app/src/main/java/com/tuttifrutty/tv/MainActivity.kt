@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -46,6 +47,10 @@ class MainActivity : Activity() {
 
     private lateinit var playerView: PlayerView
     private lateinit var imageView: ImageView
+    private lateinit var cover: ImageView          // muestra lo anterior y se difumina
+    private var showingVideo = false
+    private var currentPhoto: Bitmap? = null
+    private val fadeMs = 800L
     private lateinit var status: TextView
     private lateinit var errorText: TextView
     private var firstFrame = false
@@ -83,9 +88,7 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        playerView = (layoutInflater.inflate(R.layout.player, root, false) as PlayerView).apply {
-            visibility = View.GONE
-        }
+        playerView = layoutInflater.inflate(R.layout.player, root, false) as PlayerView
         imageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.BLACK)
@@ -100,6 +103,12 @@ class MainActivity : Activity() {
         val mp = FrameLayout.LayoutParams.MATCH_PARENT
         root.addView(playerView, FrameLayout.LayoutParams(mp, mp))
         root.addView(imageView, FrameLayout.LayoutParams(mp, mp))
+        cover = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+        }
+        root.addView(cover, FrameLayout.LayoutParams(mp, mp))
         root.addView(status, FrameLayout.LayoutParams(mp, mp))
         errorText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -245,6 +254,7 @@ class MainActivity : Activity() {
             override fun onRenderedFirstFrame() {
                 firstFrame = true
                 main.removeCallbacks(watchdog)
+                reveal()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -280,8 +290,9 @@ class MainActivity : Activity() {
         val list = playlist
         if (list.isEmpty()) {
             player?.stop()
-            playerView.visibility = View.GONE
+            showingVideo = false
             imageView.visibility = View.GONE
+            cover.visibility = View.GONE
             status.visibility = View.VISIBLE
             status.text = "Tutti Frutty TV\nSin contenido todavía"
             started = false
@@ -306,10 +317,20 @@ class MainActivity : Activity() {
         currentFile = file
         currentName = item.path.substringAfter('_')
 
+        // Congelar lo que se ve ahora en la capa "cover"; luego se difumina sobre lo nuevo
+        val snap: Bitmap? = if (showingVideo) {
+            (playerView.videoSurfaceView as? TextureView)?.bitmap
+        } else currentPhoto
+        cover.animate().cancel()
+        cover.setImageBitmap(snap)
+        cover.alpha = 1f
+        cover.visibility = if (snap != null) View.VISIBLE else View.GONE
+
         if (item.type == "video") {
+            showingVideo = true
+            currentPhoto = null
             imageView.visibility = View.GONE
             imageView.setImageDrawable(null)
-            playerView.visibility = View.VISIBLE
             val p = ensurePlayer()
             firstFrame = false
             main.postDelayed(watchdog, 15_000)
@@ -317,8 +338,6 @@ class MainActivity : Activity() {
             p.prepare()
             p.play()
         } else {
-            player?.stop()
-            playerView.visibility = View.GONE
             val bmp = decodeSampled(file, 1920, 1080)
             if (bmp == null) {
                 main.postDelayed(advance, 500)
@@ -326,8 +345,20 @@ class MainActivity : Activity() {
             }
             imageView.setImageBitmap(bmp)
             imageView.visibility = View.VISIBLE
+            player?.stop()
+            showingVideo = false
+            currentPhoto = bmp
+            reveal()
             main.postDelayed(advance, item.durationSec.coerceAtLeast(3) * 1000L)
         }
+    }
+
+    private fun reveal() {
+        if (cover.visibility != View.VISIBLE) return
+        cover.animate().alpha(0f).setDuration(fadeMs).withEndAction {
+            cover.visibility = View.GONE
+            cover.setImageDrawable(null)
+        }.start()
     }
 
     private fun decodeSampled(file: File, reqW: Int, reqH: Int) = try {
