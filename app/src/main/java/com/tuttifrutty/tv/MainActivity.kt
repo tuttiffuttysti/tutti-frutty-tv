@@ -1,7 +1,10 @@
 package com.tuttifrutty.tv
 
 import android.app.Activity
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import androidx.exifinterface.media.ExifInterface
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -21,7 +24,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,6 +47,16 @@ class MainActivity : Activity() {
     private lateinit var playerView: PlayerView
     private lateinit var imageView: ImageView
     private lateinit var status: TextView
+    private lateinit var errorText: TextView
+    private var firstFrame = false
+    private var currentName = ""
+    private val hideError = Runnable { errorText.visibility = View.GONE }
+    private val watchdog = Runnable {
+        if (!firstFrame) {
+            showError("No se pudo mostrar el video: $currentName")
+            next()
+        }
+    }
     private var player: ExoPlayer? = null
 
     @Volatile private var playlist: List<Item> = emptyList()
@@ -71,10 +83,7 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        playerView = PlayerView(this).apply {
-            useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            setShutterBackgroundColor(Color.BLACK)
+        playerView = (layoutInflater.inflate(R.layout.player, root, false) as PlayerView).apply {
             visibility = View.GONE
         }
         imageView = ImageView(this).apply {
@@ -92,6 +101,16 @@ class MainActivity : Activity() {
         root.addView(playerView, FrameLayout.LayoutParams(mp, mp))
         root.addView(imageView, FrameLayout.LayoutParams(mp, mp))
         root.addView(status, FrameLayout.LayoutParams(mp, mp))
+        errorText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(170, 0, 0, 0))
+            textSize = 16f
+            setPadding(24, 12, 24, 12)
+            visibility = View.GONE
+        }
+        root.addView(errorText, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.START).apply { setMargins(24, 24, 24, 24) })
         chooser = buildChooser()
         root.addView(chooser, FrameLayout.LayoutParams(mp, mp))
         setContentView(root)
@@ -223,8 +242,15 @@ class MainActivity : Activity() {
                 if (state == Player.STATE_ENDED) next()
             }
 
+            override fun onRenderedFirstFrame() {
+                firstFrame = true
+                main.removeCallbacks(watchdog)
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 Log.e(tag, "Error de video", error)
+                main.removeCallbacks(watchdog)
+                showError("Error de video (${error.errorCodeName}): $currentName")
                 main.removeCallbacks(advance)
                 main.postDelayed(advance, 1000)
             }
@@ -241,8 +267,16 @@ class MainActivity : Activity() {
         next()
     }
 
+    private fun showError(msg: String) {
+        errorText.text = msg
+        errorText.visibility = View.VISIBLE
+        main.removeCallbacks(hideError)
+        main.postDelayed(hideError, 10_000)
+    }
+
     private fun next() {
         main.removeCallbacks(advance)
+        main.removeCallbacks(watchdog)
         val list = playlist
         if (list.isEmpty()) {
             player?.stop()
@@ -270,12 +304,15 @@ class MainActivity : Activity() {
             return
         }
         currentFile = file
+        currentName = item.path.substringAfter('_')
 
         if (item.type == "video") {
             imageView.visibility = View.GONE
             imageView.setImageDrawable(null)
             playerView.visibility = View.VISIBLE
             val p = ensurePlayer()
+            firstFrame = false
+            main.postDelayed(watchdog, 15_000)
             p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
             p.prepare()
             p.play()
@@ -298,7 +335,17 @@ class MainActivity : Activity() {
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= reqW && bounds.outHeight / (sample * 2) >= reqH) sample *= 2
-        BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        // Girar según la orientación guardada por el celular (EXIF)
+        val deg = when (ExifInterface(file.absolutePath).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (bmp == null || deg == 0f) bmp
+        else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(deg) }, true)
     } catch (e: Throwable) {
         Log.e(tag, "No se pudo abrir imagen", e)
         null
@@ -342,9 +389,12 @@ class MainActivity : Activity() {
             val items = parse(json)
 
             // Descargar lo que falte
-            for (item in items) {
+            for ((n, item) in items.withIndex()) {
                 val f = localFile(item)
                 if (f.exists()) continue
+                main.post {
+                    if (!started) status.text = "Tutti Frutty TV · Pantalla $scr\nDescargando ${n + 1} de ${items.size}…"
+                }
                 val encoded = item.path.split("/").joinToString("/") {
                     URLEncoder.encode(it, "UTF-8").replace("+", "%20")
                 }
