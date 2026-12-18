@@ -40,7 +40,8 @@ data class Item(val id: String, val type: String, val path: String, val duration
 class MainActivity : Activity() {
 
     private val tag = "TuttiTV"
-    private val syncEveryMs = TimeUnit.MINUTES.toMillis(5)
+    private val syncEveryMs = TimeUnit.SECONDS.toMillis(15)
+    private val syncing = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
@@ -78,7 +79,8 @@ class MainActivity : Activity() {
     private val advance = Runnable { next() }
     private val syncLoop = object : Runnable {
         override fun run() {
-            io.execute { sync() }
+            // no encolar otra revisión si la anterior sigue descargando
+            if (syncing.compareAndSet(false, true)) io.execute { try { sync() } finally { syncing.set(false) } }
             main.postDelayed(this, syncEveryMs)
         }
     }
@@ -191,6 +193,17 @@ class MainActivity : Activity() {
                 setOnClickListener { chooseScreen(id) }
             }, LinearLayout.LayoutParams(700, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 20 })
         }
+        addView(Button(context).apply {
+            textSize = 18f
+            isFocusable = true
+            fun label() { text = if (debug) "Diagnóstico: encendido" else "Diagnóstico: apagado" }
+            label()
+            setOnClickListener {
+                prefs.edit().putBoolean("debug", !debug).apply()
+                if (!debug) errorText.visibility = View.GONE
+                label()
+            }
+        }, LinearLayout.LayoutParams(700, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 50 })
     }
 
     private fun showChooser() {
@@ -277,7 +290,11 @@ class MainActivity : Activity() {
         next()
     }
 
+    private val debug: Boolean get() = prefs.getBoolean("debug", false)
+
     private fun showError(msg: String) {
+        Log.w(tag, msg)
+        if (!debug) return                       // en el local no se muestra nada
         errorText.text = msg
         errorText.visibility = View.VISIBLE
         main.removeCallbacks(hideError)
